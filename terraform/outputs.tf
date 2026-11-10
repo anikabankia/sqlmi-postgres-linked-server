@@ -48,8 +48,12 @@ output "admin_password" {
 output "next_steps" {
   description = "How to collect the evidence and reach the lab."
   value       = <<-EOT
-    Collect the evidence (runs on the gateway VM, queries execute on SQL MI):
-      az vm run-command invoke -g ${azurerm_resource_group.lab.name} -n ${module.gateway.name}         --command-id RunPowerShellScript --scripts @scripts/Collect-Evidence.ps1         --parameters "MiHost=${azurerm_mssql_managed_instance.lab.fqdn}"                      "ClientId=${azurerm_user_assigned_identity.gateway.client_id}"                      "PgHost=${azurerm_postgresql_flexible_server.lab.fqdn}"
+    Collect the evidence from the repo root (runs on the gateway VM, queries execute on SQL MI):
+      az vm run-command invoke -g ${azurerm_resource_group.lab.name} -n ${module.gateway.name} \
+        --command-id RunPowerShellScript --scripts @scripts/Collect-Evidence.ps1 \
+        --parameters "MiHost=${azurerm_mssql_managed_instance.lab.fqdn}" \
+                     "ClientId=${azurerm_user_assigned_identity.gateway.client_id}" \
+                     "PgHost=${azurerm_postgresql_flexible_server.lab.fqdn}"
       (full report on the VM: C:\sqlmi-pg-demo\evidence.md)
 
     Interactive access: Azure portal -> ${module.gateway.name} -> Connect -> Bastion

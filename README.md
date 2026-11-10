@@ -3,6 +3,14 @@
 A deployable, end-to-end reference for the **SQL Server gateway VM** workaround that lets
 Azure SQL Managed Instance query Azure Database for PostgreSQL through linked servers.
 
+> **Based on guidance from the Microsoft Data SQL Ninja Engineering team.**
+> This repo implements and validates the approach documented in
+> [**Using heterogeneous linked servers from Azure SQL MI**](https://techcommunity.microsoft.com/blog/modernizationbestpracticesblog/using-heterogeneous-linked-servers-from-azure-sql-mi/3074530)
+> (Modernization Best Practices and Reusable Assets blog, Microsoft Tech Community).
+> The article covers Oracle, Teradata and PostgreSQL sources; this repo automates the
+> PostgreSQL case end to end. [docs/architecture.md](docs/architecture.md#8-mapping-to-the-ninja-team-article)
+> maps every step of the article to the code here.
+
 Azure SQL Managed Instance can query linked servers **only on SQL Server and SQL MI**.
 There is no native PostgreSQL (or other heterogeneous) linked server on MI, and this is
 a **permanent product gap**. If your application depends on one, you have two options:
@@ -10,11 +18,8 @@ a **permanent product gap**. If your application depends on one, you have two op
 1. **Rearchitect** to remove the linked-server dependency. This is the long-term
    recommendation. Options include moving the data with ADF, Fabric, or CDC; reading
    from the app tier; or consolidating onto one engine.
-2. **Use the documented workaround**: a SQL Server VM acting as a "gateway" between MI
-   and PostgreSQL. This lab builds the workaround.
-
-Source: [Using heterogeneous linked servers from Azure SQL MI](https://techcommunity.microsoft.com/blog/modernizationbestpracticesblog/using-heterogeneous-linked-servers-from-azure-sql-mi/3074530)
-(Modernization Best Practices blog).
+2. **Use the workaround documented by the Data SQL Ninja team**: a SQL Server VM acting
+   as a "gateway" between MI and PostgreSQL. This repo builds and tests that workaround.
 
 ## Results (tested 10 November 2026)
 
@@ -52,25 +57,39 @@ grows with data volume.
 
 ## Architecture
 
-```
-            VNet 10.70.0.0/16
- ┌──────────────────────────────────────────────────────────────────────────┐
- │  mi-subnet          gateway-subnet                  pg-subnet            │
- │  ┌──────────┐ TDS   ┌──────────────────────────┐ 5432 ┌───────────────┐  │
- │  │ SQL MI   │──────▶│ SQL Server 2022 VM       │─────▶│ PostgreSQL    │  │
- │  │ GP Gen5  │ 1433  │  psqlODBC x64 + DSN PGLAB│ TLS  │ Flexible      │  │
- │  │          │       │  linked srv PG_LAB       │      │ (private)     │  │
- │  │ PGGATEWAY│       │   (MSDASQL)              │      │ db labdb      │  │
- │  │ synonyms │       │  db PgGateway, views pg.*│      └───────────────┘  │
- │  └──────────┘       └──────────────────────────┘                         │
- │                          ▲ RDP via Azure Bastion                         │
- └──────────────────────────────────────────────────────────────────────────┘
+Full detail, including network design, the step-by-step query flow, security and identity,
+sizing, and the mapping to the Ninja team article, is in
+**[docs/architecture.md](docs/architecture.md)**.
+
+```mermaid
+flowchart LR
+    App["Application"] --> MI
+    subgraph VNET["One VNet 10.70.0.0/16"]
+        MI["<b>Azure SQL Managed Instance</b><br/>mi-subnet 10.70.0.0/24<br/>synonyms dbo.pg_*<br/>linked server PGGATEWAY (MSOLEDBSQL)"]
+        GW["<b>Gateway VM: SQL Server 2022</b><br/>gateway-subnet 10.70.1.10<br/>views PgGateway.pg.*<br/>linked server PG_LAB (MSDASQL)<br/>psqlODBC x64, System DSN PGLAB"]
+        PG["<b>Azure Database for PostgreSQL</b><br/>Flexible Server, pg-subnet<br/>private access, database labdb"]
+        BAS["Azure Bastion"]
+        MI -- "Hop 1: TDS/TLS :1433<br/>SQL login mi_link" --> GW
+        GW -- "Hop 2: TLS :5432<br/>login pgadmin" --> PG
+        BAS -. "RDP" .-> GW
+    end
 ```
 
-| Hop | From | To | Provider | Login |
-|---|---|---|---|---|
-| 1 | SQL MI (`PGGATEWAY`) | Gateway VM `10.70.1.10:1433` | MSOLEDBSQL | `mi_link` (db_datareader on `PgGateway` only) |
-| 2 | Gateway VM (`PG_LAB`) | PostgreSQL `:5432`, sslmode=require | MSDASQL → System DSN `PGLAB` | `pgadmin` |
+**Why it works:** MI can only query linked servers on SQL Server, and you cannot install
+drivers on it. A full SQL Server *can* host the PostgreSQL ODBC driver. So MI links to a
+SQL Server VM, and that VM links to PostgreSQL through MSDASQL (the OLE DB Provider for
+ODBC) and psqlODBC.
+
+| Hop | From | To | Provider | Authentication | Encryption |
+|---|---|---|---|---|---|
+| 1 | SQL MI, linked server `PGGATEWAY` | Gateway SQL Server `10.70.1.10:1433` | `MSOLEDBSQL` | SQL login `mi_link` (`db_datareader` on `PgGateway` only) | TLS |
+| 2 | Gateway, linked server `PG_LAB` | PostgreSQL `:5432` | `MSDASQL` → System DSN `PGLAB` → psqlODBC | PostgreSQL login `pgadmin` | TLS (`sslmode=require`) |
+
+| Where | What you query | Resolves to |
+|---|---|---|
+| MI | `dbo.pg_orders` (synonym) | `PGGATEWAY.PgGateway.pg.orders` |
+| Gateway | `pg.orders` (view) | `OPENQUERY(PG_LAB, 'SELECT ... FROM public.orders')` |
+| PostgreSQL | `public.orders` | The real table |
 
 ## What it builds
 
@@ -125,8 +144,8 @@ terraform apply            # optional: -var 'region=westus2' -var 'pg_version=17
 Creation times in this test: Azure Bastion 28 minutes, SQL MI 9 minutes, PostgreSQL
 6 minutes, gateway VM and SQL IaaS registration about 5 minutes, and the in-guest
 linked server setup under 2 minutes. Many of these run in parallel. A new MI can take
-considerably longer in some regions. MI is billed by the hour, so run `terraform destroy` from `terraform/` when you
-are done.
+considerably longer in some regions. MI is billed by the hour, so run
+`terraform destroy` from `terraform/` when you are done.
 
 ## Verify
 
@@ -135,7 +154,9 @@ are done.
 connects to MI and executes every check there:
 
 ```bash
-az vm run-command invoke -g <rg> -n <gateway-vm> --command-id RunPowerShellScript   --scripts @scripts/Collect-Evidence.ps1   --parameters "MiHost=<mi fqdn>" "ClientId=<gateway identity client id>" "PgHost=<postgres fqdn>"
+az vm run-command invoke -g <rg> -n <gateway-vm> --command-id RunPowerShellScript \
+  --scripts @scripts/Collect-Evidence.ps1 \
+  --parameters "MiHost=<mi fqdn>" "ClientId=<gateway identity client id>" "PgHost=<postgres fqdn>"
 ```
 
 The full Markdown report is written to `C:\sqlmi-pg-demo\evidence.md` on the VM. Run
@@ -174,4 +195,14 @@ is the gateway VM's managed identity.
 | `scripts/gateway_setup.ps1` | Gateway VM: psqlODBC, DSN, `PG_LAB` linked server, sample data, views, `mi_link` login |
 | `scripts/mi_link.ps1` | SQL MI: `PGGATEWAY` linked server, `LinkedServerDemo` database, synonyms, smoke test |
 | `sql/demo_queries.sql` | Walkthrough queries to run on MI |
+| `docs/architecture.md` | Detailed architecture, query flow, security, and mapping to the Ninja team article |
 | `evidence/` | Results captured from a real deployment |
+| `scripts/Collect-Evidence.ps1` | Re-runs every check on MI and writes a Markdown report |
+
+## References
+
+- Data SQL Ninja Engineering team: [Using heterogeneous linked servers from Azure SQL MI](https://techcommunity.microsoft.com/blog/modernizationbestpracticesblog/using-heterogeneous-linked-servers-from-azure-sql-mi/3074530), the source of this design
+- [Linked servers in Azure SQL Managed Instance](https://learn.microsoft.com/azure/azure-sql/managed-instance/transact-sql-tsql-differences-sql-server#linked-servers)
+- [Create linked servers (SQL Server)](https://learn.microsoft.com/sql/relational-databases/linked-servers/create-linked-servers-sql-server-database-engine)
+- [psqlODBC, the PostgreSQL ODBC driver](https://odbc.postgresql.org/)
+- [Azure Database for PostgreSQL flexible server: private access (VNet integration)](https://learn.microsoft.com/azure/postgresql/flexible-server/concepts-networking-private)
