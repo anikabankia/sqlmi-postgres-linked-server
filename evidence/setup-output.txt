@@ -1,0 +1,21 @@
+===== Run Command: gateway-setup
+executionState: Succeeded  exitCode: 0
+2026-11-10 21:52:51Z  === gateway_setup start (PgHost=milab-pg-8hjdp.postgres.database.azure.com, Dsn=PGLAB, LinkedServer=PG_LAB) ===
+2026-11-10 21:52:52Z  ODBC driver: PostgreSQL Unicode(x64)
+2026-11-10 21:52:52Z  System DSN 'PGLAB' -> milab-pg-8hjdp.postgres.database.azure.com:5432/labdb (sslmode=require)
+2026-11-10 21:52:54Z  TCP 5432 to PostgreSQL OK (10.70.2.4)
+2026-11-10 21:52:54Z  Connected to local SQL Server.
+2026-11-10 21:52:54Z  Linked server PG_LAB (MSDASQL -> DSN PGLAB) created; rpc out on.
+2026-11-10 21:52:55Z  PostgreSQL seeded: public.orders has 5000 rows.
+2026-11-10 21:52:55Z  Database PgGateway with views pg.customers, pg.orders, pg.customer_order_totals.
+2026-11-10 21:52:55Z  Login mi_link created (db_datareader on PgGateway only).
+2026-11-10 21:52:55Z  Smoke test: SELECT COUNT(*) FROM PgGateway.pg.orders = 5000
+2026-11-10 21:52:55Z  === gateway_setup OK ===
+===== Run Command: mi-link
+executionState: Succeeded  exitCode: 0
+2026-11-10 22:49:19Z  === mi_link start (MI=milab-mi-8hjdp.55624f36455d.database.windows.net, gateway=10.70.1.10) ===
+2026-11-10 22:49:19Z  Connected to SQL Managed Instance (Entra token, managed identity).
+2026-11-10 22:49:19Z  Linked server PGGATEWAY -> 10.70.1.10 created (login mi_link, rpc out on).
+2026-11-10 22:49:19Z  Database LinkedServerDemo with synonyms dbo.pg_customers, dbo.pg_orders, dbo.pg_customer_order_totals.
+2026-11-10 22:49:20Z  Smoke test on MI: SELECT COUNT(*) FROM dbo.pg_orders = 5000
+2026-11-10 22:49:20Z  === mi_link OK ===

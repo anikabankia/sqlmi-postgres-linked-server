@@ -63,7 +63,6 @@ locals {
   suffix = random_string.suffix.result
 
   gateway_ip   = "10.70.1.10"
-  mi_admin     = "miadmin"
   pg_admin     = "pgadmin"
   sql_admin    = "sqladmin" # SQL-auth sysadmin on the gateway (created by the SQL IaaS extension)
   link_login   = "mi_link"  # least-privilege login MI uses for the hop into the gateway
@@ -85,7 +84,7 @@ resource "random_string" "suffix" {
   special = false
 }
 
-# One generated password for every credential in the lab (VM admin, MI admin,
+# One generated password for every credential in the lab (VM admin,
 # PostgreSQL admin, gateway SQL logins). The minimums guarantee it satisfies
 # MI's and PostgreSQL's complexity rules. No ';' or quote characters, so it is
 # safe inside ODBC/OLE DB connection strings and T-SQL literals.
@@ -224,6 +223,9 @@ module "vnet" {
     pg = {
       name             = "pg-subnet"
       address_prefixes = ["10.70.2.0/24"]
+      # PostgreSQL Flexible Server adds this endpoint itself; declare it so
+      # Terraform doesn't strip it on the next apply.
+      service_endpoints = ["Microsoft.Storage"]
       delegation = [{
         name               = "postgres"
         service_delegation = { name = "Microsoft.DBforPostgreSQL/flexibleServers" }
@@ -316,20 +318,53 @@ resource "azurerm_postgresql_flexible_server_database" "lab" {
 }
 
 # --- Azure SQL Managed Instance ----------------------------------------------
+# Entra-only authentication. Many tenants enforce it with a deny policy
+# (common in enterprise tenants), and it is the recommended posture anyway. The Entra
+# admin is a user-assigned managed identity attached to the gateway VM, so the
+# in-guest scripts authenticate to MI with a token instead of a password.
+# This does not affect the linked server hops: MI -> gateway and gateway ->
+# PostgreSQL use SQL logins defined on those *targets*.
+data "azurerm_client_config" "current" {}
+
+resource "azurerm_user_assigned_identity" "gateway" {
+  name                = "${var.name_prefix}-gw-id"
+  resource_group_name = azurerm_resource_group.lab.name
+  location            = azurerm_resource_group.lab.location
+  tags                = local.tags
+}
+
 resource "azurerm_mssql_managed_instance" "lab" {
-  name                         = "${var.name_prefix}-mi-${local.suffix}"
-  resource_group_name          = azurerm_resource_group.lab.name
-  location                     = azurerm_resource_group.lab.location
-  license_type                 = "LicenseIncluded"
-  sku_name                     = "GP_Gen5"
-  vcores                       = var.mi_vcores
-  storage_size_in_gb           = 32
-  storage_account_type         = "LRS" # lab: no geo-redundant backup storage
-  subnet_id                    = module.vnet.subnets["mi"].resource_id
-  administrator_login          = local.mi_admin
-  administrator_login_password = random_password.admin.result
-  minimum_tls_version          = "1.2"
-  tags                         = local.tags
+  name                 = "${var.name_prefix}-mi-${local.suffix}"
+  resource_group_name  = azurerm_resource_group.lab.name
+  location             = azurerm_resource_group.lab.location
+  license_type         = "LicenseIncluded"
+  sku_name             = "GP_Gen5"
+  vcores               = var.mi_vcores
+  storage_size_in_gb   = 32
+  storage_account_type = "LRS" # lab: no geo-redundant backup storage
+  subnet_id            = module.vnet.subnets["mi"].resource_id
+  minimum_tls_version  = "1.2"
+  tags                 = local.tags
+
+  azure_active_directory_administrator {
+    login_username                      = azurerm_user_assigned_identity.gateway.name
+    object_id                           = azurerm_user_assigned_identity.gateway.client_id # apps are identified by client ID
+    tenant_id                           = data.azurerm_client_config.current.tenant_id
+    principal_type                      = "Application"
+    azuread_authentication_only_enabled = true
+  }
+
+  # azurerm updates PUT the whole instance and try to disable Entra-only auth
+  # first when this block diffs, which Entra-only deny policies reject. Never
+  # let Terraform touch it after create.
+  lifecycle {
+    ignore_changes = [azure_active_directory_administrator]
+  }
+
+  timeouts {
+    create = "6h"
+    delete = "6h"
+  }
 }
 
 # --- Gateway VM: SQL Server 2022 on Windows Server 2022 (AVM) ----------------
@@ -345,6 +380,10 @@ module "gateway" {
   sku_size                   = local.vm_size
   encryption_at_host_enabled = var.encryption_at_host
   tags                       = local.tags
+
+  managed_identities = {
+    user_assigned_resource_ids = toset([azurerm_user_assigned_identity.gateway.id])
+  }
 
   account_credentials = {
     admin_credentials = {

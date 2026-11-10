@@ -1,6 +1,6 @@
 /*
   SQL MI -> gateway VM -> PostgreSQL : demo queries
-  Run on the MANAGED INSTANCE (connect from the gateway VM over Bastion, as miadmin).
+  Run on the MANAGED INSTANCE as an Entra principal that has a login there (MI is Entra-only).
   Objects created by the lab:
     MI       : linked server PGGATEWAY, database LinkedServerDemo, synonyms dbo.pg_*
     Gateway  : linked server PG_LAB (MSDASQL -> DSN PGLAB), database PgGateway, views pg.*
@@ -10,11 +10,16 @@ USE LinkedServerDemo;
 GO
 
 -------------------------------------------------------------------------------
--- 0. Proof of the gap: MI rejects a non-SQL Server provider outright.
---    Expect an error saying the provider is not supported on Managed Instance.
+-- 0. Proof of the gap. MI accepts the DEFINITION of a non-SQL Server linked
+--    server, but every query fails: MI has no PostgreSQL ODBC driver or OLE DB
+--    provider and none can be installed. Observed on MI (see evidence/):
+--      MSDASQL -> "Data source name not found and no default driver specified"
+--      PGNP    -> "The OLE DB provider "PGNP" has not been registered."
 -------------------------------------------------------------------------------
 -- EXEC sp_addlinkedserver @server = N'PG_DIRECT', @srvproduct = N'PostgreSQL',
 --      @provider = N'MSDASQL', @datasrc = N'PGLAB';
+-- SELECT * FROM OPENQUERY(PG_DIRECT, 'SELECT 1');   -- fails
+-- EXEC sp_dropserver N'PG_DIRECT', 'droplogins';
 
 -------------------------------------------------------------------------------
 -- 1. Four-part names (what the article describes)

@@ -127,7 +127,7 @@ try {
   Log "PostgreSQL seeded: public.orders has $pgRows rows."
 
   # --- 5. Gateway database + pg.* views -------------------------------------
-  Invoke-Sql "IF DB_ID(@d) IS NULL EXEC (N'CREATE DATABASE ' + QUOTENAME(@d));" @{ '@d' = $GatewayDatabase }
+  Invoke-Sql "IF DB_ID(@d) IS NULL BEGIN DECLARE @s nvarchar(300) = N'CREATE DATABASE ' + QUOTENAME(@d); EXEC (@s); END" @{ '@d' = $GatewayDatabase }
   $cn.ChangeDatabase($GatewayDatabase)
   Invoke-Sql "IF SCHEMA_ID(N'pg') IS NULL EXEC (N'CREATE SCHEMA pg');"
   # Explicit casts in the PostgreSQL query keep MSDASQL's type mapping predictable

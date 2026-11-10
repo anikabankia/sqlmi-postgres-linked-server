@@ -93,8 +93,8 @@ resource "azurerm_virtual_machine_run_command" "mi_link" {
     value = azurerm_mssql_managed_instance.lab.fqdn
   }
   parameter {
-    name  = "MiAdmin"
-    value = local.mi_admin
+    name  = "ClientId"
+    value = azurerm_user_assigned_identity.gateway.client_id
   }
   parameter {
     name  = "GatewayAddress"

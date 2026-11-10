@@ -93,3 +93,4 @@ variable "bastion_sku" {
     error_message = "bastion_sku must be Basic, Standard or Premium."
   }
 }
+

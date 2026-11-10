@@ -17,7 +17,7 @@
 #>
 param(
   [Parameter(Mandatory)][string]$MiHost,
-  [Parameter(Mandatory)][string]$MiAdmin,
+  [Parameter(Mandatory)][string]$ClientId,   # managed identity that is MI's Entra admin
   [Parameter(Mandatory)][string]$GatewayAddress,
   [Parameter(Mandatory)][string]$LinkedServer,
   [Parameter(Mandatory)][string]$GatewayDatabase,
@@ -40,19 +40,25 @@ $Password = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Passwor
 try {
   Log "=== mi_link start (MI=$MiHost, gateway=$GatewayAddress) ==="
 
-  # MI presents a publicly trusted certificate for *.database.windows.net, so full
-  # validation works here (unlike the gateway's self-signed cert).
-  $cs = "Server=tcp:$MiHost,1433;Database=master;User ID=$MiAdmin;Password=$Password;Encrypt=true;TrustServerCertificate=false;Connect Timeout=30"
+  # MI is Entra-only. Authenticate as the VM's user-assigned managed identity
+  # (MI's Entra admin) with a token from the instance metadata service. MI
+  # presents a publicly trusted certificate, so full validation is on.
+  $cs = "Server=tcp:$MiHost,1433;Database=master;Encrypt=true;TrustServerCertificate=false;Connect Timeout=30"
+  $tokenUri = "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fdatabase.windows.net%2F&client_id=$ClientId"
   $cn = $null
   $deadline = (Get-Date).AddMinutes(20)
   while ($true) {
-    try { $cn = New-Object System.Data.SqlClient.SqlConnection $cs; $cn.Open(); break }
-    catch {
+    try {
+      $token = (Invoke-RestMethod -Uri $tokenUri -Headers @{ Metadata = 'true' } -UseBasicParsing).access_token
+      $cn = New-Object System.Data.SqlClient.SqlConnection $cs
+      $cn.AccessToken = $token
+      $cn.Open(); break
+    } catch {
       if ((Get-Date) -gt $deadline) { throw "Could not connect to MI $MiHost within 20 minutes: $($_.Exception.Message)" }
       Start-Sleep -Seconds 20
     }
   }
-  Log 'Connected to SQL Managed Instance.'
+  Log 'Connected to SQL Managed Instance (Entra token, managed identity).'
 
   function Invoke-Sql([string]$Sql, [hashtable]$Params = @{}, [switch]$Scalar) {
     $cmd = $cn.CreateCommand()
@@ -74,7 +80,7 @@ try {
   Log "Linked server $LinkedServer -> $GatewayAddress created (login $LinkLogin, rpc out on)."
 
   # --- 2. Demo database + synonyms ------------------------------------------
-  Invoke-Sql "IF DB_ID(@d) IS NULL EXEC (N'CREATE DATABASE ' + QUOTENAME(@d));" @{ '@d' = $DemoDatabase }
+  Invoke-Sql "IF DB_ID(@d) IS NULL BEGIN DECLARE @s nvarchar(300) = N'CREATE DATABASE ' + QUOTENAME(@d); EXEC (@s); END" @{ '@d' = $DemoDatabase }
   $cn.ChangeDatabase($DemoDatabase)
   foreach ($obj in 'customers', 'orders', 'customer_order_totals') {
     Invoke-Sql @"
