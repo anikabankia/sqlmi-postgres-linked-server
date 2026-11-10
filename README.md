@@ -1,0 +1,1 @@
+# sqlmi-postgres-linked-server
