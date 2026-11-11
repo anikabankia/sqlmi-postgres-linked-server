@@ -168,24 +168,6 @@ pushdown vs. local joins, nested `OPENQUERY`, and the direct-link failure. The M
 **Entra-only**, so you need an Entra principal with a login on MI. The lab's Entra admin
 is the gateway VM's managed identity.
 
-## Considerations
-
-- **Two hops add latency.** Large result sets suffer most. Push joins and aggregates
-  down to PostgreSQL with views or nested `OPENQUERY` on the gateway.
-- **The gateway is a new single point of failure** that you have to patch, license
-  (Standard), monitor, and make highly available. Plan for it.
-- **Authentication.** The MI is **Entra-only** (no SQL logins). Its Entra admin is a
-  managed identity on the gateway VM, which the setup scripts use. Entra-only on MI
-  does not affect the linked servers: each hop authenticates with a SQL login that
-  is defined on the *target* (the gateway SQL Server, then PostgreSQL). The article
-  tested SQL auth only; Entra auth for the hops themselves was not tested here.
-- **Writes and distributed transactions** across both hops are not part of this
-  pattern. Treat it as read-oriented.
-- The gateway's SQL Server cert is self-signed in the lab
-  (`TrustServerCertificate=yes` on MI's provider string). Use a CA-issued cert in
-  production.
-- This is a bridge, not a destination. The product gap is permanent, so pair the
-  workaround with a rearchitecture plan.
 
 ## Repository layout
 
