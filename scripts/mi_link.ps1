@@ -8,7 +8,9 @@
   MI's VNet and so can reach the MI's VNet-local endpoint. Idempotent.
 
     1. On MI: linked server <LinkedServer> -> gateway VM (MSOLEDBSQL), login
-       mapping to <LinkLogin>, rpc out on (for nested OPENQUERY / EXEC AT).
+       mapping to <LinkLogin>. Server options are left at their defaults
+       (rpc out off), as the Ninja team article recommends; reads, synonyms and
+       nested OPENQUERY do not need RPC.
     2. On MI: database <DemoDatabase> with synonyms over the gateway's pg.* views,
        so applications see local-looking names.
     3. Smoke test through both hops.
@@ -70,14 +72,12 @@ try {
   }
 
   # --- 1. Linked server MI -> gateway ---------------------------------------
-  # The gateway's SQL Server uses a self-signed certificate, so the hop encrypts
-  # but trusts it. In production, install a CA-issued cert on the gateway and
-  # drop TrustServerCertificate.
+  # Plain MSOLEDBSQL definition pointing at the gateway's local address, SQL login
+  # mapping, default server options.
   Invoke-Sql "IF EXISTS (SELECT 1 FROM sys.servers WHERE name = @n) EXEC sp_dropserver @server = @n, @droplogins = 'droplogins';" @{ '@n' = $LinkedServer }
-  Invoke-Sql "EXEC sp_addlinkedserver @server = @n, @srvproduct = N'', @provider = N'MSOLEDBSQL', @datasrc = @ds, @provstr = N'Encrypt=yes;TrustServerCertificate=yes';" @{ '@n' = $LinkedServer; '@ds' = $GatewayAddress }
+  Invoke-Sql "EXEC sp_addlinkedserver @server = @n, @srvproduct = N'', @provider = N'MSOLEDBSQL', @datasrc = @ds;" @{ '@n' = $LinkedServer; '@ds' = $GatewayAddress }
   Invoke-Sql "EXEC sp_addlinkedsrvlogin @rmtsrvname = @n, @useself = N'FALSE', @locallogin = NULL, @rmtuser = @u, @rmtpassword = @p;" @{ '@n' = $LinkedServer; '@u' = $LinkLogin; '@p' = $Password }
-  Invoke-Sql "EXEC sp_serveroption @server = @n, @optname = N'rpc out', @optvalue = N'true';" @{ '@n' = $LinkedServer }
-  Log "Linked server $LinkedServer -> $GatewayAddress created (login $LinkLogin, rpc out on)."
+  Log "Linked server $LinkedServer -> $GatewayAddress created (login $LinkLogin, default server options)."
 
   # --- 2. Demo database + synonyms ------------------------------------------
   Invoke-Sql "IF DB_ID(@d) IS NULL BEGIN DECLARE @s nvarchar(300) = N'CREATE DATABASE ' + QUOTENAME(@d); EXEC (@s); END" @{ '@d' = $DemoDatabase }

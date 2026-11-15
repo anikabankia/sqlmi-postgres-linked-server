@@ -2,23 +2,22 @@
 # SQL MI -> PostgreSQL via a SQL Server gateway VM (heterogeneous linked server workaround)
 #
 # Azure SQL Managed Instance only supports linked servers to SQL Server / SQL MI.
-# Native PostgreSQL linked servers on MI are a confirmed, permanent product gap,
+# Native PostgreSQL linked servers on MI are not supported today,
 # so this lab builds the documented workaround ("Using heterogeneous linked
 # servers from Azure SQL MI", Modernization Best Practices blog):
 #
 #   SQL MI ──linked server (MSOLEDBSQL)──▶ SQL Server VM "gateway"
 #          ──linked server (MSDASQL + psqlODBC System DSN)──▶ PostgreSQL Flexible
 #
-# Everything lives in one VNet, which is what the article requires: the gateway
-# VM must sit in a subnet of the MI's VNet (or a peered one).
+# Everything lives in one VNet: the article places the gateway VM in a subnet
+# of the MI's VNet.
 #
 #   10.70.0.0/24  mi       delegated to Microsoft.Sql/managedInstances (+NSG, RT)
 #   10.70.1.0/24  gateway  SQL Server 2022 VM, NAT gateway for the driver download
 #   10.70.2.0/24  pg       delegated to Microsoft.DBforPostgreSQL/flexibleServers
 #   10.70.3.0/26  AzureBastionSubnet
 #
-# VNet, Bastion and the VM are Azure Verified Modules (same pinned versions as
-# sql-alwayson). SQL MI and PostgreSQL Flexible Server are native azurerm
+# VNet, Bastion and the VM are Azure Verified Modules (pinned versions). SQL MI and PostgreSQL Flexible Server are native azurerm
 # resources: their shapes here are small and stable, and the MI subnet's
 # NSG/route-table ownership (Azure injects rules into both) is easier to reason
 # about without another module layer. In-guest wiring is in in_guest.tf.

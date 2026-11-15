@@ -48,6 +48,8 @@ $PasswordSql = $Password.Replace("'", "''")
 
 # psqlODBC release pinned for reproducibility. Bump deliberately.
 $PsqlOdbcUrl = 'https://ftp.postgresql.org/pub/odbc/releases/REL-18_00_0006/psqlodbc_x64.msi'
+# SHA-256 of that MSI; the install is refused if the download does not match.
+$PsqlOdbcSha256 = '8962543113DF83410B74F113DB1EF80717B65A1DC7869E18C24BD852DD65535F'
 
 try {
   Log "=== gateway_setup start (PgHost=$PgHost, Dsn=$DsnName, LinkedServer=$LinkedServer) ==="
@@ -59,6 +61,9 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $msi = Join-Path $workDir 'psqlodbc_x64.msi'
     Invoke-WebRequest -Uri $PsqlOdbcUrl -OutFile $msi -UseBasicParsing
+    $hash = (Get-FileHash -Path $msi -Algorithm SHA256).Hash
+    if ($hash -ne $PsqlOdbcSha256) { throw "psqlODBC MSI hash mismatch: expected $PsqlOdbcSha256, got $hash" }
+    Log "psqlODBC MSI SHA-256 verified."
     $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @(
       '/i', "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$workDir\psqlodbc_install.log`"")
     if ($p.ExitCode -notin 0, 3010) { throw "psqlODBC install failed, msiexec exit code $($p.ExitCode)" }
@@ -109,8 +114,10 @@ try {
   Invoke-Sql "IF EXISTS (SELECT 1 FROM sys.servers WHERE name = @n) EXEC sp_dropserver @server = @n, @droplogins = 'droplogins';" @{ '@n' = $LinkedServer }
   Invoke-Sql "EXEC sp_addlinkedserver @server = @n, @srvproduct = N'PostgreSQL', @provider = N'MSDASQL', @datasrc = @dsn;" @{ '@n' = $LinkedServer; '@dsn' = $DsnName }
   Invoke-Sql "EXEC sp_addlinkedsrvlogin @rmtsrvname = @n, @useself = N'FALSE', @locallogin = NULL, @rmtuser = @u, @rmtpassword = @p;" @{ '@n' = $LinkedServer; '@u' = $PgUser; '@p' = $Password }
+  # rpc out is the one non-default option, and only because step 4 seeds the
+  # sample data with EXEC ... AT. Reads (views, OPENQUERY) do not need it.
   Invoke-Sql "EXEC sp_serveroption @server = @n, @optname = N'rpc out', @optvalue = N'true';" @{ '@n' = $LinkedServer }
-  Log "Linked server $LinkedServer (MSDASQL -> DSN $DsnName) created; rpc out on."
+  Log "Linked server $LinkedServer (MSDASQL -> DSN $DsnName) created; rpc out on (for EXEC ... AT seeding)."
 
   # --- 4. Sample data in PostgreSQL (pass-through DDL/DML with EXEC ... AT) --
   $ls = "[$LinkedServer]"

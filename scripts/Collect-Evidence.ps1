@@ -90,8 +90,7 @@ $report = & {
       "SELECT * FROM OPENQUERY($n, 'SELECT 1 AS x');")
     $res = foreach ($st in $steps) {
       try { $c = $cn.CreateCommand(); $c.CommandText = $st; $c.CommandTimeout = 60; [void]$c.ExecuteNonQuery(); 'Succeeded' }
-      catch { $m = $_.Exception.InnerException.Message; if (-not $m) { $m = $_.Exception.Message }; 'Fails: ' + ($m -replace '[
-]+', ' ' -replace '\|', '/') }
+      catch { $m = $_.Exception.InnerException.Message; if (-not $m) { $m = $_.Exception.Message }; 'Fails: ' + ($m -replace '[\r\n]+', ' ' -replace '\|', '/') }
     }
     "| $k | $($res[0]) | $($res[1]) |"
     try { $c = $cn.CreateCommand(); $c.CommandText = "IF EXISTS (SELECT 1 FROM sys.servers WHERE name = N'$n') EXEC sp_dropserver N'$n', 'droplogins';"; [void]$c.ExecuteNonQuery() } catch {}

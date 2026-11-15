@@ -12,8 +12,8 @@ Azure SQL Managed Instance query Azure Database for PostgreSQL through linked se
 > maps every step of the article to the code here.
 
 Azure SQL Managed Instance can query linked servers **only on SQL Server and SQL MI**.
-There is no native PostgreSQL (or other heterogeneous) linked server on MI, and this is
-a **permanent product gap**. If your application depends on one, you have two options:
+There is no native PostgreSQL (or other heterogeneous) linked server on MI; this is
+**not supported today**. If your application depends on one, you have two options:
 
 1. **Rearchitect** to remove the linked-server dependency. This is the long-term
    recommendation. Options include moving the data with ADF, Fabric, or CDC; reading
@@ -21,7 +21,12 @@ a **permanent product gap**. If your application depends on one, you have two op
 2. **Use the workaround documented by the Data SQL Ninja team**: a SQL Server VM acting
    as a "gateway" between MI and PostgreSQL. This repo builds and tests that workaround.
 
-## Results (tested 10 November 2026)
+## Results (tested 10–11 November 2026)
+
+> **Note:** this is a small test on small VMs: SQL MI General Purpose 4 vCores, a
+> `Standard_E2s_v5` gateway VM, PostgreSQL Flexible Server Burstable B1ms, and 5,000
+> sample rows. The results show that the pattern works; they are not a performance
+> benchmark. Test with your own sizing, data volumes and workload.
 
 This repo was deployed end to end in Azure (centralus) and the results below were captured
 on SQL MI itself. The full report is in [`evidence/evidence-run.md`](evidence/evidence-run.md);
@@ -48,12 +53,12 @@ Latency, measured from inside the VNet (warm, milliseconds, 3 runs):
 
 | Query | Run 1 | Run 2 | Run 3 |
 |---|---:|---:|---:|
-| Join on MI (pulls all 5,000 orders over both hops) | 146 | 146 | 133 |
-| Pushdown view (join + aggregate in PostgreSQL, 5 rows return) | 18 | 17 | 18 |
-| Single-row lookup via nested `OPENQUERY` | 13 | 13 | 13 |
+| Join on MI (pulls all 5,000 orders over both hops) | 134 | 136 | 133 |
+| Pushdown view (join + aggregate in PostgreSQL, 5 rows return) | 17 | 17 | 18 |
+| Single-row lookup via nested `OPENQUERY` | 15 | 14 | 14 |
 
-Pushing work down to PostgreSQL is about 8x faster here than joining on MI, and the gap
-grows with data volume.
+Pushing work down to PostgreSQL was about 8x faster than joining on MI in this test
+(5,000 rows). Measure with your own data volumes.
 
 ## Architecture
 
@@ -69,7 +74,7 @@ flowchart LR
         GW["<b>Gateway VM: SQL Server 2022</b><br/>gateway-subnet 10.70.1.10<br/>views PgGateway.pg.*<br/>linked server PG_LAB (MSDASQL)<br/>psqlODBC x64, System DSN PGLAB"]
         PG["<b>Azure Database for PostgreSQL</b><br/>Flexible Server, pg-subnet<br/>private access, database labdb"]
         BAS["Azure Bastion"]
-        MI -- "Hop 1: TDS/TLS :1433<br/>SQL login mi_link" --> GW
+        MI -- "Hop 1: TDS :1433<br/>SQL login mi_link" --> GW
         GW -- "Hop 2: TLS :5432<br/>login pgadmin" --> PG
         BAS -. "RDP" .-> GW
     end
@@ -82,7 +87,7 @@ ODBC) and psqlODBC.
 
 | Hop | From | To | Provider | Authentication | Encryption |
 |---|---|---|---|---|---|
-| 1 | SQL MI, linked server `PGGATEWAY` | Gateway SQL Server `10.70.1.10:1433` | `MSOLEDBSQL` | SQL login `mi_link` (`db_datareader` on `PgGateway` only) | TLS |
+| 1 | SQL MI, linked server `PGGATEWAY` | Gateway SQL Server `10.70.1.10:1433` | `MSOLEDBSQL` | SQL login `mi_link` (`db_datareader` on `PgGateway` only) | `MSOLEDBSQL` defaults (encryption not forced) |
 | 2 | Gateway, linked server `PG_LAB` | PostgreSQL `:5432` | `MSDASQL` → System DSN `PGLAB` → psqlODBC | PostgreSQL login `pgadmin` | TLS (`sslmode=require`) |
 
 | Where | What you query | Resolves to |
@@ -100,7 +105,7 @@ ODBC) and psqlODBC.
   32 GB of storage and LRS backups
 - Azure Database for PostgreSQL Flexible Server (`pg_version`, B1ms), private
   access only, with a private DNS zone
-- SQL Server 2022 VM (Developer or Standard), registered with the SQL IaaS
+- SQL Server 2022 VM (Standard by default, as in the article), registered with the SQL IaaS
   extension. Registration enables TCP 1433, mixed-mode auth, and a SQL sysadmin
   login.
 - With `configure_in_guest` (the default), two Run Commands wire the workaround
@@ -123,17 +128,36 @@ the article by hand as a workshop.
 
 | Parameter | Default | Notes |
 |---|---|---|
-| `region` | centralus | |
-| `size` | Small | Gateway VM: E2s/E4s/E8s v5 |
+| `resource_group_name` | rg-sqlmi-postgres-linked-server | Created by Terraform |
+| `region` | centralus | Must have SQL MI quota |
+| `name_prefix` | milab | 2–12 lowercase letters/digits; prefixes all resource names |
+| `size` | Small | Gateway VM: Small / Medium / Large = E2s / E4s / E8s v5 |
+| `vm_size_override` | (empty) | Exact gateway VM SKU, overrides `size` |
 | `mi_vcores` | 4 | 4 / 8 / 16 / 24 / 32 |
 | `pg_version` | 16 | 14 / 15 / 16 / 17 |
-| `gateway_edition` | developer | developer / standard (the article used Standard) |
+| `gateway_edition` | standard | standard (as in the article) / developer (lower-cost lab) |
+| `admin_username` | labadmin | Gateway VM local administrator |
+| `encryption_at_host` | false | Needs the `EncryptionAtHost` subscription feature |
+| `bastion_sku` | Standard | Basic / Standard / Premium |
 | `configure_in_guest` | true | false = infrastructure only |
 
 ## Deploy
 
-Prerequisites: Terraform >= 1.5 and the Azure CLI, signed in (`az login`) to the target
-subscription.
+Prerequisites:
+
+- Terraform >= 1.5 and the Azure CLI, signed in (`az login`) to the target subscription.
+- Permission to create resources and role assignments in the subscription (for example
+  Owner, or Contributor plus User Access Administrator).
+- SQL Managed Instance quota (vCores and subnet) in the target region. Check
+  **Usage + quotas** in the portal before deploying.
+
+> **Cost.** This lab runs SQL Managed Instance (General Purpose, billed hourly), a SQL Server
+> 2022 **Standard** pay-as-you-go VM, Azure Bastion Standard, a NAT gateway and PostgreSQL
+> Flexible Server. Set `gateway_edition = "developer"` for a lower-cost lab, and run
+> `terraform destroy` when you are done.
+
+Commands below are shown for bash; in PowerShell replace the trailing `\` line
+continuation with a backtick (`` ` ``).
 
 ```bash
 cd terraform
@@ -144,8 +168,10 @@ terraform apply            # optional: -var 'region=westus2' -var 'pg_version=17
 Creation times in this test: Azure Bastion 28 minutes, SQL MI 9 minutes, PostgreSQL
 6 minutes, gateway VM and SQL IaaS registration about 5 minutes, and the in-guest
 linked server setup under 2 minutes. Many of these run in parallel. A new MI can take
-considerably longer in some regions. MI is billed by the hour, so run
-`terraform destroy` from `terraform/` when you are done.
+considerably longer in some regions.
+
+All lab credentials (VM local admin, gateway SQL admin, `mi_link`, PostgreSQL admin) share
+one generated password: `terraform output -raw admin_password`.
 
 ## Verify
 
@@ -164,10 +190,46 @@ Command returns only the last 4 KB of output.
 
 To explore interactively, connect to the gateway VM with Bastion and use
 [`sql/demo_queries.sql`](sql/demo_queries.sql) on MI. It covers four-part names, synonyms,
-pushdown vs. local joins, nested `OPENQUERY`, and the direct-link failure. The MI is
-**Entra-only**, so you need an Entra principal with a login on MI. The lab's Entra admin
-is the gateway VM's managed identity.
+pushdown vs. local joins, nested `OPENQUERY`, and the direct-link failure.
 
+The MI is **Entra-only**, and its Entra admin is the gateway VM's managed identity. To
+query it as yourself:
+
+1. Grant the MI's system identity the **Directory Readers** role in Microsoft Entra ID
+   (required for `FROM EXTERNAL PROVIDER` logins).
+2. Create a login for your user or group by running this on MI as the managed identity,
+   for example with a Run Command on the gateway VM that connects the same way
+   `scripts/Collect-Evidence.ps1` does:
+
+   ```sql
+   CREATE LOGIN [you@contoso.com] FROM EXTERNAL PROVIDER;
+   ALTER SERVER ROLE sysadmin ADD MEMBER [you@contoso.com];  -- lab only
+   ```
+
+3. From the gateway VM (over Bastion), connect to MI's FQDN in SSMS with
+   **Microsoft Entra MFA** authentication.
+
+Alternatively, change the MI's Entra admin to your own group in the portal. Terraform
+ignores changes to that setting.
+
+### Optional: run the extended tests yourself
+
+Two more scripts exercise behavior beyond the core checks. Run them on the gateway VM the
+same way; each writes a Markdown report to `C:\sqlmi-pg-demo\` and removes its temporary
+objects at the end.
+
+| Script | What it tests |
+|---|---|
+| [`scripts/Test-Extended.ps1`](scripts/Test-Extended.ps1) | MI linked server provider variants, `rpc out`, table-valued functions, where a `WHERE` filter runs, join vs. pushdown at 5k / 50k / 500k rows |
+| [`scripts/Test-Writes.ps1`](scripts/Test-Writes.ps1) | INSERT / UPDATE / DELETE and transactions from MI through both hops |
+
+Both need the gateway SQL admin password. Pass it as a **protected** parameter so it is not
+logged or stored in the Run Command definition:
+
+```bash
+az vm run-command create -g <rg> --vm-name <gateway-vm> --name ext-test   --script @scripts/Test-Extended.ps1   --parameters MiHost=<mi fqdn> ClientId=<gateway identity client id>   --protected-parameters PasswordB64=$(terraform -chdir=terraform output -raw admin_password | base64 -w0)
+az vm run-command delete -g <rg> --vm-name <gateway-vm> --name ext-test --yes
+```
 
 ## Repository layout
 
@@ -179,7 +241,9 @@ is the gateway VM's managed identity.
 | `sql/demo_queries.sql` | Walkthrough queries to run on MI |
 | `docs/architecture.md` | Detailed architecture, query flow, security, and mapping to the Ninja team article |
 | `evidence/` | Results captured from a real deployment |
-| `scripts/Collect-Evidence.ps1` | Re-runs every check on MI and writes a Markdown report |
+| `scripts/Collect-Evidence.ps1` | Core checks on MI: the gap, both hops, synonyms, pushdown, latency |
+| `scripts/Test-Extended.ps1` | Optional, run yourself: linked server variants, `rpc out`, table-valued functions, `WHERE` behavior, data volume |
+| `scripts/Test-Writes.ps1` | Optional, run yourself: writes and transactions from MI through both hops |
 
 ## References
 

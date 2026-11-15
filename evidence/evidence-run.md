@@ -1,6 +1,6 @@
-## Evidence run: 2026-11-10 22:03 UTC
+## Evidence run: 2026-11-11 00:17 UTC
 
-All queries were executed on **Azure SQL Managed Instance** `milab-mi-8hjdp.55624f36455d.database.windows.net`, database `LinkedServerDemo`, authenticated with Microsoft Entra (the instance is Entra-only).
+All queries were executed on **Azure SQL Managed Instance** `<mi-name>.<dns-zone>.database.windows.net`, database `LinkedServerDemo`, authenticated with Microsoft Entra (the instance is Entra-only).
 
 ### 1. This is Azure SQL Managed Instance
 
@@ -13,7 +13,7 @@ SELECT @@SERVERNAME AS server_name,
 
 | server_name | engine_edition | edition | product_version |
 |---|---|---|---|
-| milab-mi-8hjdp.55624f36455d.database.windows.net | 8 | SQL Azure | 12.0.2000.8 |
+| <mi-name>.<dns-zone>.database.windows.net | 8 | SQL Azure | 12.0.2000.8 |
 
 ### 2. Linked servers defined on MI
 
@@ -24,7 +24,7 @@ SELECT name, product, provider, data_source, is_rpc_out_enabled
 
 | name | product | provider | data_source | is_rpc_out_enabled |
 |---|---|---|---|---|
-| PGGATEWAY |  | MSOLEDBSQL | 10.70.1.10 | True |
+| PGGATEWAY |  | MSOLEDBSQL | 10.70.1.10 | False |
 
 ### 3. The product gap: MI cannot query PostgreSQL directly
 
@@ -32,8 +32,8 @@ MI accepts a linked server *definition* for a non-SQL Server provider, but any q
 
 | Attempt | sp_addlinkedserver + sp_addlinkedsrvlogin | SELECT via OPENQUERY |
 |---|---|---|
-| MSDASQL (ODBC) with DSN | Succeeded | Fails: Cannot initialize the data source object of OLE DB provider "MSDASQL" for linked server "PG_DIRECT". OLE DB provider "MSDASQL" for linked server "PG_DIRECT" returned message "[Microsoft][ODBC Driver Manager] Data source name not found and no default driver specified". |
-| MSDASQL (ODBC) with driver connection string | Succeeded | Fails: Cannot initialize the data source object of OLE DB provider "MSDASQL" for linked server "PG_DIRECT". OLE DB provider "MSDASQL" for linked server "PG_DIRECT" returned message "[Microsoft][ODBC Driver Manager] Data source name not found and no default driver specified". |
+| MSDASQL (ODBC) with DSN | Succeeded | Fails: Cannot initialize the data source object of OLE DB provider "MSDASQL" for linked server "PG_DIRECT".  OLE DB provider "MSDASQL" for linked server "PG_DIRECT" returned message "[Microsoft][ODBC Driver Manager] Data source name not found and no default driver specified". |
+| MSDASQL (ODBC) with driver connection string | Succeeded | Fails: Cannot initialize the data source object of OLE DB provider "MSDASQL" for linked server "PG_DIRECT".  OLE DB provider "MSDASQL" for linked server "PG_DIRECT" returned message "[Microsoft][ODBC Driver Manager] Data source name not found and no default driver specified". |
 | PostgreSQL OLE DB provider (PGNP) | Succeeded | Fails: The OLE DB provider "PGNP" has not been registered. |
 
 ### 4. The backend really is PostgreSQL (nested OPENQUERY through both hops)
@@ -98,7 +98,7 @@ SELECT * FROM dbo.pg_customer_order_totals ORDER BY customer_id
 
 | Query | Run 1 | Run 2 | Run 3 |
 |---|---:|---:|---:|
-| Join on MI (pulls all 5,000 orders over both hops) | 146 | 146 | 133 |
-| Pushdown view (5 rows cross the wire) | 18 | 17 | 18 |
-| Single-row lookup via nested OPENQUERY | 13 | 13 | 13 |
+| Join on MI (pulls all 5,000 orders over both hops) | 134 | 136 | 133 |
+| Pushdown view (5 rows cross the wire) | 17 | 17 | 18 |
+| Single-row lookup via nested OPENQUERY | 15 | 14 | 14 |
 

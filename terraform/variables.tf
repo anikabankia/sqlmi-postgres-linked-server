@@ -41,9 +41,9 @@ variable "pg_version" {
 }
 
 variable "gateway_edition" {
-  description = "SQL Server edition on the gateway VM (SQL Server 2022 image)."
+  description = "SQL Server edition on the gateway VM (SQL Server 2022 image). The Ninja team article used Standard."
   type        = string
-  default     = "developer"
+  default     = "standard"
   validation {
     condition     = contains(["developer", "standard"], var.gateway_edition)
     error_message = "gateway_edition must be 'developer' or 'standard'."
