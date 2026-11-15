@@ -231,6 +231,32 @@ az vm run-command create -g <rg> --vm-name <gateway-vm> --name ext-test   --scri
 az vm run-command delete -g <rg> --vm-name <gateway-vm> --name ext-test --yes
 ```
 
+## Considerations
+
+- **Tested on small VMs only.** The results come from SQL MI General Purpose 4 vCores, a
+  `Standard_E2s_v5` gateway VM, PostgreSQL Flexible Server Burstable B1ms, and 5,000
+  sample rows. They show that the pattern works; they do not predict performance at
+  production sizing or data volumes. No direct-to-PostgreSQL baseline was measured, so
+  the cost of the two hops was not isolated. Test with your own sizing and workload.
+- **Two hops add latency.** Large result sets suffer most. In this test, a join written on
+  MI that pulled all 5,000 rows across both hops took about 134 ms; the same join pushed
+  down to PostgreSQL took about 17 ms. Push joins and aggregates down to PostgreSQL with
+  views or nested `OPENQUERY` on the gateway.
+- **The gateway is a new single point of failure** that you have to patch, license
+  (Standard), monitor, and make highly available. Plan for it.
+- **Authentication.** The MI is **Entra-only** (no SQL logins). Its Entra admin is a
+  managed identity on the gateway VM, which the setup scripts use. Entra-only on MI
+  does not affect the linked servers: each hop authenticates with a SQL login that
+  is defined on the *target* (the gateway SQL Server, then PostgreSQL). The article
+  tested SQL auth only; Entra auth for the hops themselves was not tested here.
+- **Writes and distributed transactions** across both hops are not part of this
+  pattern. Treat it as read-oriented.
+- The gateway's SQL Server cert is self-signed in the lab
+  (`TrustServerCertificate=yes` on MI's provider string). Use a CA-issued cert in
+  production.
+- This is a bridge, not a destination. The product gap is permanent, so pair the
+  workaround with a rearchitecture plan.
+
 ## Repository layout
 
 | Path | Purpose |
