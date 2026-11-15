@@ -60,6 +60,52 @@ Latency, measured from inside the VNet (warm, milliseconds, 3 runs):
 Pushing work down to PostgreSQL was about 8x faster than joining on MI in this test
 (5,000 rows). Measure with your own data volumes.
 
+### Extended results (15 November 2026)
+
+Full reports: [`evidence/extended-test.md`](evidence/extended-test.md) and
+[`evidence/write-test.md`](evidence/write-test.md). Same small lab sizing as above.
+
+**The cost of joining on MI grows with data volume; pushdown stays fast.** Here is the same
+per-customer aggregate in both forms (median ms, totals identical in every case):
+
+| Rows in PostgreSQL | Join/aggregate on MI | Pushdown view | Pushdown faster by |
+|---:|---:|---:|---:|
+| 5,000 | 148 | 21 | 7x |
+| 50,000 | 1,269 | 33 | 39x |
+| 500,000 | 12,509 | 224 | 56x |
+
+**What the two hops add, compared with querying PostgreSQL directly** (median ms, timed
+from the gateway VM):
+
+| Query | Direct to PostgreSQL | Gateway → PostgreSQL (1 hop) | MI → gateway → PostgreSQL (2 hops) |
+|---|---:|---:|---:|
+| Single-row lookup | 1 | 2 | 14 |
+| Aggregate, 5 rows back | 2 | 5 | 16 |
+| All 5,000 orders | 26 | 128 | 137 |
+
+For small results the two hops add about 13–14 ms. For large results most of the added
+time comes from the gateway's ODBC linked server (hop 2), not from the MI hop.
+
+**Other findings:**
+
+- **Filters are not always pushed all the way to PostgreSQL.** With a four-part name on MI,
+  the `WHERE` clause reaches the gateway, but the gateway's view still reads every row
+  from PostgreSQL (all 5,000 rows for a 10-row result). Nested `OPENQUERY` sends the
+  filter to PostgreSQL itself, so only 10 rows move.
+- **Writes only work as pass-through.** `EXEC ('...') AT PG_LAB` nested in
+  `EXEC (...) AT PGGATEWAY` can INSERT, UPDATE and DELETE. It needs `rpc out` on
+  `PGGATEWAY` and write permission for the gateway login. INSERT, UPDATE and DELETE
+  through four-part names or an `OPENQUERY` target fail.
+- **There are no transactions across the hops.** A pass-through write inside
+  `BEGIN TRAN` or `BEGIN DISTRIBUTED TRANSACTION` on MI fails with an MS DTC import error.
+  Each pass-through write commits on its own and cannot be rolled back from MI.
+- **Table-valued functions on the gateway work only through `OPENQUERY`.** A four-part
+  call fails with "Remote table-valued function calls are not allowed."
+- **On MI, define the linked server with MSOLEDBSQL or the "SQL Server" server type.**
+  Both work. SQLNCLI is rejected as no longer supported.
+- **`rpc out` on `PGGATEWAY` is needed only for `EXEC ... AT`.** Reads through synonyms,
+  views and nested `OPENQUERY` work with it off, which is the default this repo keeps.
+
 ## Architecture
 
 Full detail, including network design, the step-by-step query flow, security and identity,
@@ -220,7 +266,7 @@ objects at the end.
 
 | Script | What it tests |
 |---|---|
-| [`scripts/Test-Extended.ps1`](scripts/Test-Extended.ps1) | MI linked server provider variants, `rpc out`, table-valued functions, where a `WHERE` filter runs, join vs. pushdown at 5k / 50k / 500k rows |
+| [`scripts/Test-Extended.ps1`](scripts/Test-Extended.ps1) | MI linked server provider variants, `rpc out`, table-valued functions, where a `WHERE` filter runs, join vs. pushdown at 5k / 50k / 500k rows, cost of each hop against a direct-to-PostgreSQL baseline |
 | [`scripts/Test-Writes.ps1`](scripts/Test-Writes.ps1) | INSERT / UPDATE / DELETE and transactions from MI through both hops |
 
 Both need the gateway SQL admin password. Pass it as a **protected** parameter so it is not
@@ -235,13 +281,14 @@ az vm run-command delete -g <rg> --vm-name <gateway-vm> --name ext-test --yes
 
 - **Tested on small VMs only.** The results come from SQL MI General Purpose 4 vCores, a
   `Standard_E2s_v5` gateway VM, PostgreSQL Flexible Server Burstable B1ms, and 5,000
-  sample rows. They show that the pattern works; they do not predict performance at
-  production sizing or data volumes. No direct-to-PostgreSQL baseline was measured, so
-  the cost of the two hops was not isolated. Test with your own sizing and workload.
-- **Two hops add latency.** Large result sets suffer most. In this test, a join written on
-  MI that pulled all 5,000 rows across both hops took about 134 ms; the same join pushed
-  down to PostgreSQL took about 17 ms. Push joins and aggregates down to PostgreSQL with
-  views or nested `OPENQUERY` on the gateway.
+  sample rows (scaled to 500,000 for the data volume test). They show that the pattern
+  works and how its costs compare; they do not predict performance at production sizing
+  or data volumes. Test with your own sizing and workload.
+- **Two hops add latency.** Large result sets suffer most. Against a direct-to-PostgreSQL
+  baseline, the hops added about 13–14 ms to small queries. A join written on MI took
+  12.5 seconds at 500,000 rows, against 224 ms for the same work pushed down to
+  PostgreSQL. Push joins, aggregates and filters down to PostgreSQL with views or nested
+  `OPENQUERY` on the gateway.
 - **The gateway is a new single point of failure** that you have to patch, license
   (Standard), monitor, and make highly available. Plan for it.
 - **Authentication.** The MI is **Entra-only** (no SQL logins). Its Entra admin is a
@@ -249,8 +296,9 @@ az vm run-command delete -g <rg> --vm-name <gateway-vm> --name ext-test --yes
   does not affect the linked servers: each hop authenticates with a SQL login that
   is defined on the *target* (the gateway SQL Server, then PostgreSQL). The article
   tested SQL auth only; Entra auth for the hops themselves was not tested here.
-- **Writes and distributed transactions** across both hops are not part of this
-  pattern. Treat it as read-oriented.
+- **Treat it as read-oriented.** Writes work only as nested pass-through `EXEC ... AT`
+  with `rpc out` enabled. They commit one at a time, and no transaction on MI, local or
+  distributed, can span the hops.
 - The gateway's SQL Server cert is self-signed in the lab
   (`TrustServerCertificate=yes` on MI's provider string). Use a CA-issued cert in
   production.
@@ -268,7 +316,7 @@ az vm run-command delete -g <rg> --vm-name <gateway-vm> --name ext-test --yes
 | `docs/architecture.md` | Detailed architecture, query flow, security, and mapping to the Ninja team article |
 | `evidence/` | Results captured from a real deployment |
 | `scripts/Collect-Evidence.ps1` | Core checks on MI: the gap, both hops, synonyms, pushdown, latency |
-| `scripts/Test-Extended.ps1` | Optional, run yourself: linked server variants, `rpc out`, table-valued functions, `WHERE` behavior, data volume |
+| `scripts/Test-Extended.ps1` | Optional, run yourself: linked server variants, `rpc out`, table-valued functions, `WHERE` behavior, data volume, hop cost |
 | `scripts/Test-Writes.ps1` | Optional, run yourself: writes and transactions from MI through both hops |
 
 ## References

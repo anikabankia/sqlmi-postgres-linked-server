@@ -22,6 +22,8 @@ param(
   [string]$LinkLogin = 'mi_link',               # gateway SQL login used by MI
   [string]$GatewayDatabase = 'PgGateway',
   [string]$DemoDatabase = 'LinkedServerDemo',
+  [string]$DsnName = 'PGLAB',                   # gateway System DSN to PostgreSQL (baseline test)
+  [string]$PgUser = 'pgadmin',                  # PostgreSQL login (same generated password)
   [string]$OutFile = 'C:\sqlmi-pg-demo\extended-test.md'
 )
 $ErrorActionPreference = 'Stop'
@@ -212,6 +214,34 @@ foreach ($n in 5000, 50000, 500000) {
     Add ("| {0:N0} | {1} | {2} | {3} | {4} |" -f $n, $tl, $tp, $ratio, $same)
   } catch { Add ("| {0:N0} | Fails: {1} | | | |" -f $n, (ErrMsg $_)) }
 }
+Add ''
+
+# ============ Test 7: hop cost - direct to PostgreSQL vs one hop vs two hops ============
+Add '### Test 7: cost of each hop (baseline direct to PostgreSQL)'
+Add ''
+Add "The same PostgreSQL query is run three ways, all timed from the gateway VM over already-open connections: directly against PostgreSQL over ODBC (DSN ``$DsnName``, no linked server), from the gateway SQL Server through ``$GatewayLinkedServer`` (one hop), and from SQL MI through ``$LinkedServer`` and ``$GatewayLinkedServer`` (two hops, nested ``OPENQUERY``). 1 warm-up + 5 runs, median in ms."
+Add ''
+Add '| Query (runs in PostgreSQL) | Rows | Direct to PostgreSQL | Gateway -> PostgreSQL (1 hop) | MI -> gateway -> PostgreSQL (2 hops) | Added by the 2 hops |'
+Add '|---|---:|---:|---:|---:|---:|'
+$pg = New-Object System.Data.Odbc.OdbcConnection "DSN=$DsnName;UID=$PgUser;PWD=$Password"
+$pg.Open()
+function Median5($cn, [string]$sql) { [void](Table $cn $sql); return @(1..5 | ForEach-Object { Ms $cn $sql } | Sort-Object)[2] }
+$hopQueries = [ordered]@{
+  'Single-row lookup'                 = 'SELECT order_id, customer_id, amount FROM public.orders WHERE order_id = 42'
+  'Aggregate per customer (pushdown)' = 'SELECT customer_id, count(*)::int AS order_count, sum(amount)::numeric(12,2) AS total_amount FROM public.orders GROUP BY customer_id'
+  'All orders (5,000 rows)'           = 'SELECT order_id, customer_id, amount FROM public.orders'
+}
+foreach ($k in $hopQueries.Keys) {
+  $q = $hopQueries[$k]
+  try {
+    $rows = (Table $pg $q).Rows.Count
+    $t0 = Median5 $pg $q
+    $t1 = Median5 $gw "SELECT * FROM OPENQUERY($GatewayLinkedServer, '$q')"
+    $t2 = Median5 $mi "SELECT * FROM OPENQUERY($LinkedServer, 'SELECT * FROM OPENQUERY($GatewayLinkedServer, ''$q'')')"
+    Add ("| {0} | {1:N0} | {2} | {3} | {4} | +{5} |" -f $k, $rows, $t0, $t1, $t2, ($t2 - $t0))
+  } catch { Add "| $k | - | Fails: $(ErrMsg $_) | | | |" }
+}
+$pg.Close()
 Add ''
 
 } catch {
